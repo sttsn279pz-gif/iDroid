@@ -28,7 +28,7 @@ same thing as adb's shell user, for development.
 
 | Path | What |
 | --- | --- |
-| `gpu/patches/` | this tree's changes to the two upstream sources, each against one commit: `reims-vgpu.patch` (the library's Android port, its Android window, the bundle's iOS changes) and `metal2vulkan.patch` (Adreno workarounds). `android-as-linux.py` is the mechanical first step of the port, kept for a move to a newer commit (the patch holds its result) |
+| `gpu/patches/` | this tree's changes to the two upstream sources, each against one commit: `reims-vgpu.patch` (the library's Android port, its Android window, the bundle's iOS changes) and `metal2vulkan.patch` (Adreno workarounds, the floor lowered for Mali-G68). `android-as-linux.py` is the mechanical first step of the port, kept for a move to a newer commit (the patch holds its result) |
 | `gpu/host/` | `gpu-host`, and `vulkan_shim.c`, the Vulkan loader of a host given `--driver` (Turnip through libadrenotools, [docs/gpu/adreno-740-turnip.md](../docs/gpu/adreno-740-turnip.md)) |
 | `gpu/bundle/compat/` | what the iOS SDK lacks for the bundle's build: a few headers, and the link stub of the private IOGPU framework |
 | `gpu/record/` | `record-device.c` writes what a driver reads of a device before it opens a context; `adreno840.igdv` is that record of an Adreno 840 (ikernel `--gpu-record FILE` answers the bundle from it with no host: a device object and nothing drawn) |
@@ -49,8 +49,9 @@ Besides the device and build requirements ([README.md](../README.md),
 [docs/building.md](../docs/building.md)):
 
 - a device whose Vulkan driver metal2vulkan's runtime accepts (it checks a floor of
-  features as it starts). Tested on one phone: Adreno 840 (Qualcomm's driver, Vulkan
-  1.4.295), Android 16;
+  features as it starts). Tested on an Adreno 840 (Qualcomm's driver, Vulkan
+  1.4.295), Android 16, and a Mali-G68 (Arm's driver r38p1, Vulkan 1.3.219), Android 17
+  ([docs/gpu/mali-g68.md](../docs/gpu/mali-g68.md));
 - [rustup](https://rustup.rs). The reims-vgpu working copy names its toolchain (a dated
   nightly, installed on first use); that toolchain needs the Android target:
   `rustup target add aarch64-linux-android` run inside `work/src/reims-vgpu`.

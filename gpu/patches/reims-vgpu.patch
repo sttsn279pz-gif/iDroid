@@ -901,6 +901,19 @@ index 7477f8adb5dc1dd6134519657285bd5543786e80..6de7cf8ff2e6dbe34f58860ca74472a3
  libc.workspace = true
  
  # On Windows the OS services are this crate's own (`os/windows.rs`): threads, clocks, and the
+diff --git a/crates/reims-vgpu-vulkan/build.rs b/crates/reims-vgpu-vulkan/build.rs
+index 9ea16b9d2fb80b856049b9919a3f3d7295e0eb3b..f45b5d7993167e2a4d2fb0bb82d24b4f98daa2bd 100644
+--- a/crates/reims-vgpu-vulkan/build.rs
++++ b/crates/reims-vgpu-vulkan/build.rs
+@@ -239,7 +239,7 @@ fn main() -> Result<(), String> {
+     }
+     write_record(&steps, &out.join(RECORD))?;
+     let dir = std::env::var_os("RVG_METALLIB_DIR");
+-    if !cfg!(target_os = "macos") {
++    if !cfg!(target_os = "macos") || std::env::var_os("RVG_METALLIB_COMMITTED").is_some() {
+         let dir = dir.map_or_else(|| manifest.join(COMMITTED), PathBuf::from);
+         return copy_checked(&steps, &dir, &out);
+     }
 diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
 index 533176a3e81c79c492aae1baf44d66deb1f80309..bedce006e928deabdff22b3f6691574c50318a35 100644
 --- a/crates/reims-vgpu-vulkan/src/answer.rs
@@ -1497,7 +1510,7 @@ index abf4d60f458caf63e727853331bf8da7fa6af9a9..a83f7298190bf72530b215ccd0dee39c
  pub use buffer::{KnownBlocks, RestoreFence, RtBuffer, import_known, pages_memory_kind};
  pub use command::RtCommandBuffer;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a325020c3df16 100644
+index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..7325fa18442bc78ca8dfcab820c808e6d911107a 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 @@ -1744,7 +1744,7 @@ pub(super) fn import_pages(
@@ -1734,7 +1747,52 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
  }
  
  impl RtObj<RtBuffer> {
-@@ -4902,7 +4902,7 @@ mod tests {
+@@ -3228,13 +3228,43 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+                     return Ok(self.ycbcr_texture(sel, descriptor, planes, conversion));
+                 }
+             }
+-            Ok(self.texture(sel, descriptor, plane.offset, plane.bytes_per_row))
++            let bytes_per_row = lossless_rows(
++                descriptor.desc().height,
++                plane.offset,
++                plane.bytes_per_row,
++                self.length(),
++            );
++            Ok(self.texture(sel, descriptor, plane.offset, bytes_per_row))
+         });
+         crate::recorder::rec_done!(recorded_call, recorded_answer);
+         recorded_answer
+     }
+ }
+ 
++/// The rows of a texture over a surface whose `bytes_per_row` is a row of tiles, not of pixels:
++/// Apple's lossless formats (`'&RhA'`, `'&w3r'` and the rest, whose OSType begins with `&`) are
++/// laid out in tiles 16 pixel rows tall, and their surfaces answer the bytes of a row of tiles,
++/// so `height` rows that far apart overrun the surface. Such a texture is taken over the same
++/// bytes with rows a sixteenth as far apart, plain rows and not Apple's tiles: every process
++/// that makes a texture of the surface takes the same layout, so what the GPU writes into it,
++/// another's GPU reads (SpringBoard's wallpaper, `SBRendererService`); a CPU read of the
++/// surface's bytes does not see Apple's tiles. Any other `bytes_per_row` is the surface's own.
++fn lossless_rows(height: u64, offset: u64, bytes_per_row: u64, length: u64) -> u64 {
++    const TILE_ROWS: u64 = 16;
++    let span = |rows: u64| offset.checked_add(height.checked_mul(rows)?);
++    let overruns = span(bytes_per_row).is_none_or(|end| end > length);
++    let tiled = bytes_per_row / TILE_ROWS;
++    if overruns
++        && bytes_per_row.is_multiple_of(TILE_ROWS)
++        && tiled.is_multiple_of(64)
++        && span(tiled).is_some_and(|end| end <= length)
++    {
++        tiled
++    } else {
++        bytes_per_row
++    }
++}
++
+ /// The range and matrix of rt's texture of `pf` over plane 0 of a two-plane surface of `facts`
+ /// (rt's `Buffer::new_ycbcr_texture`), for three of the four formats rt holds as their planes
+ /// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540) and `RGB8_444_2P` (542),
+@@ -4902,7 +4932,7 @@ mod tests {
      /// its `contents` the bytes; each release runs once rt freed its import, and the device then
      /// forgets its mapping. Where the device imports no dma-buf, the buffer is made over a copy,
      /// counted, and the test says so.
@@ -1743,7 +1801,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn dma_bufs_of_pages_on_vulkan() {
          use crate::core::num::ToU64 as _;
-@@ -5111,7 +5111,7 @@ mod tests {
+@@ -5111,7 +5141,7 @@ mod tests {
      /// made by the host, and not as too large for one dma-buf; its bytes are the pages the view
      /// shows, which a blit reads and writes. The device then makes buffers, and imports a run of
      /// pages, as before.
@@ -1752,7 +1810,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn views_of_two_runs_on_vulkan() {
          use crate::core::num::ToUsize as _;
-@@ -5249,7 +5249,7 @@ mod tests {
+@@ -5249,7 +5279,7 @@ mod tests {
      /// whose bytes a blit reads and writes through the import. Its deallocator runs once rt freed
      /// the import, and the device then forgets it. Where the host makes no dma-buf (no udmabuf),
      /// the buffer is made over a copy, counted, and the test says so.
@@ -1761,7 +1819,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn a_region_span_imports_as_a_dma_buf_where_no_pointer_is_taken_on_vulkan() {
          let platform = RtPlatform::new();
-@@ -5344,7 +5344,7 @@ mod tests {
+@@ -5344,7 +5374,7 @@ mod tests {
      /// copy, counted as too large, copied and as no several dma-bufs imported. Its `contents` are
      /// the view, whose last page is the file's last run. Where the host makes no dma-buf, or
      /// udmabuf takes more runs than the test makes, unchecked.
@@ -1770,7 +1828,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn views_past_one_dma_buf_on_vulkan() {
          use crate::core::num::ToUsize as _;
-@@ -5499,7 +5499,7 @@ mod tests {
+@@ -5499,7 +5529,7 @@ mod tests {
      /// no dma-buf went, each once; else by its pointer. Where rt refuses that pointer too (RADV's,
      /// of a file's pages), made over a copy, counted as refused and copied. Its bytes are the
      /// pages the view shows.
@@ -1779,7 +1837,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn views_whose_dma_buf_went_nowhere_count_why_on_vulkan() {
          use crate::core::num::ToUsize as _;
-@@ -5572,7 +5572,7 @@ mod tests {
+@@ -5572,7 +5602,7 @@ mod tests {
      /// files again: by its pointer, or, where rt refuses that (RADV's, of a file's pages), as a
      /// dma-buf of the files behind them, or a copy, none counted as from its files. Its bytes are
      /// the pages the view shows. Where views are not mapped through dma-bufs here, unchecked.
@@ -1788,7 +1846,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn views_after_one_refused_through_dma_bufs_are_mapped_from_files_on_vulkan() {
          use crate::core::num::ToUsize as _;
-@@ -5655,7 +5655,7 @@ mod tests {
+@@ -5655,7 +5685,7 @@ mod tests {
      /// behind them, or a copy, none counted as from its files. Nothing set views from their files
      /// for every view. Its bytes are the pages the view shows. Where the host makes no dma-buf, or
      /// udmabuf takes 4,096 runs or more, unchecked.
@@ -1797,7 +1855,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn views_past_one_dma_buf_are_mapped_from_files_where_none_several_bind_on_vulkan() {
          use crate::core::num::ToUsize as _;
-@@ -5736,7 +5736,7 @@ mod tests {
+@@ -5736,7 +5766,7 @@ mod tests {
      /// lies in a dma-buf's mapping, and one over a run of a file's pages, whose pointer goes
      /// first, are each made over a copy, counted as refused, copied, and as both refused once.
      /// Their `contents` are the pages. Where the host makes no dma-buf, unchecked.
