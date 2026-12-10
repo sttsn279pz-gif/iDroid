@@ -22,6 +22,10 @@
 # log is files/gpu-host-dev.log. Needs a debuggable package (run-as), as the release one is.
 #   ANDROID_SERIAL  the phone            REFRESH  the screen's fastest refresh rate (asked)
 #   HOST_FLAGS      the host's options (-v)
+#   IKERNEL_FLAGS   more of ikernel's options (--log frames)
+#   IKERNEL=1       boot iOS with build/android/ikernel (scripts/build.sh) in place of the
+#                   package's: it is pushed to files/dev/bin and started as the app does, before
+#                   the app opens; the app then finds the panel link answering and shows it
 set -eu
 . "$(dirname "$0")/../gpu/env.sh"
 # Without ANDROID_SERIAL, the one phone adb has.
@@ -38,7 +42,7 @@ as() { adb shell "run-as $PKG sh -c '$1'"; }
 
 stop_host() {
     adb shell "am force-stop $PKG"
-    as 'cd files; [ -f gpu-host-dev.pid ] && kill $(cat gpu-host-dev.pid) 2>/dev/null; rm -f gpu-host-dev.pid; true'
+    as 'cd files; [ -f gpu-host-dev.pid ] && kill $(cat gpu-host-dev.pid) 2>/dev/null; rm -f gpu-host-dev.pid; for p in $(ps -o pid= -u $(id -u)); do case $(readlink /proc/$p/exe 2>/dev/null) in */files/dev/bin/ikernel) kill -9 $p;; esac; done; true'
 }
 
 case "${1:-push}" in
@@ -60,6 +64,12 @@ push)
     stop_host
     as "mkdir -p files/dev && rm -rf files/dev/bin files/dev/lib && cp -r $STAGE/bin $STAGE/lib files/dev/ && chmod 700 files/dev/bin/*"
     adb shell "rm -rf $STAGE"
+    if [ "${IKERNEL:-0}" = 1 ]; then
+        "$STRIP" -o "$TMP/ikernel" build/android/ikernel
+        adb shell "mkdir -p $STAGE" && adb push -q "$TMP/ikernel" $STAGE/ && adb shell "chmod a+r $STAGE/ikernel"
+        as "cp $STAGE/ikernel files/dev/bin/ikernel && chmod 700 files/dev/bin/ikernel"
+        adb shell "rm -rf $STAGE"
+    fi
     ;;
 start) stop_host ;;
 *) echo "usage: $0 [push|start|stop]" >&2; exit 2 ;;
@@ -82,6 +92,7 @@ BIG=$(adb shell 'm=0; for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo
         --guest-env RB_DISABLE_GPU=1 --guest-env CA_DISABLE_COMPUTE_BLUR=1 \
         --guest-env CA_DISABLE_BACKDROP_COMPUTE=1
     [ -n "$R" ] && [ "$R" -gt 60 ] && printf '%s\n' --refresh "$R"
+    for a in ${IKERNEL_FLAGS:-}; do printf '%s\n' "$a"; done
 } > "$TMP/ikernel.args"
 cat > "$TMP/host-start.sh" <<EOF
 cd /data/user/0/$PKG/files || exit 1
@@ -97,6 +108,14 @@ if ! grep -q 'listening on' ../gpu-host-dev.log; then
     echo 'the host did not take the GPU:'; grep -a 'refused\|gpu-host:' ../gpu-host-dev.log | head -5
     rm -f ../no-gpu ../ikernel.args; exit 1
 fi
+cd ..
+if [ "${IKERNEL:-0}" = 1 ]; then
+    # Kernel.boot's command line (v0.3): the root, ikernel.args (the GPU's options), launchd.
+    [ -x dev/bin/ikernel ] || { echo "no ikernel in files/dev: run IKERNEL=1 $0 push"; exit 1; }
+    setsid dev/bin/ikernel --root \$PWD/root \$(cat ikernel.args) /sbin/launchd > ikernel.log 2>&1 < /dev/null &
+    i=0; until nc -z 127.0.0.1 27042 2>/dev/null || [ \$i -ge 300 ]; do sleep 0.1; i=\$((i+1)); done
+    nc -z 127.0.0.1 27042 || { echo 'the dev ikernel does not serve the panel link:'; tail -5 ikernel.log; exit 1; }
+fi
 EOF
 adb shell "mkdir -p $STAGE"
 adb push -q "$TMP/ikernel.args" "$TMP/host-start.sh" $STAGE/
@@ -105,4 +124,4 @@ as "sh $STAGE/host-start.sh"
 adb shell "rm -rf $STAGE"
 # The launcher's intent: one task, no second starting window over the panel.
 adb shell "monkey -p $PKG -c android.intent.category.LAUNCHER 1" > /dev/null 2>&1
-echo "the host is up (files/gpu-host-dev.log); iOS boots in the app with the GPU"
+echo "the host is up (files/gpu-host-dev.log); iOS boots in the app with the GPU${IKERNEL:+ (ikernel from this tree)}"

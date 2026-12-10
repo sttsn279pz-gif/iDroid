@@ -32,6 +32,15 @@ scripts/app-gpu.sh start   # the same without pushing (after a phone restart or 
 scripts/app-gpu.sh stop    # back to the app's own boot
 ```
 
+With `IKERNEL=1` (after `scripts/build.sh`), the script also boots iOS with the ikernel built
+from this tree in place of the package's: the app finds the panel link answering and shows that
+system. The installed v0.3 lacks fixes made since, such as Settings waiting on configd at launch
+until the launch watchdog ends it (#131):
+
+```bash
+scripts/build.sh && IKERNEL=1 scripts/app-gpu.sh
+```
+
 The host is a child of `adb`, not of the app: it dies when the app is force-stopped or the
 phone restarts, and `start` is needed again then. It is pinned to the fastest cores, since
 the scheduler does not boost it as it boosts the app in front.
