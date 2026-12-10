@@ -513,18 +513,16 @@ void add_network_stack() {
 // checking: libSMC matches "AppleSMC" and treats a failed open as an error of each call, and
 // PerfPowerServices walks the keys by index (SMCGetKeyFromIndex) until the SMC answers that the
 // index is out of range, so without the service it never stops. Nothing here models the SMC's
-// keys: the endpoint has none (`smc_call`). It hangs below the device tree's "smc" node, or
-// IOResources where the tree has none.
+// keys: the endpoint has none (its client's selector 2). It hangs below IOResources, in the
+// IOService plane: the device tree's "smc" node is in IODeviceTree's alone.
 void add_smc() {
-  int parent = -1, resources = -1;
+  int parent = -1;
   uint64_t top = 0;
   for (size_t i = 0; i < g_nodes.size(); ++i) {
     if (conforms(g_nodes[i], "AppleSMC")) return;
-    if (parent < 0 && g_nodes[i].name == "smc") parent = static_cast<int>(i);
-    if (resources < 0 && g_nodes[i].cls == "IOResources") resources = static_cast<int>(i);
+    if (parent < 0 && g_nodes[i].cls == "IOResources") parent = static_cast<int>(i);
     if (g_nodes[i].id > top) top = g_nodes[i].id;
   }
-  if (parent < 0) parent = resources;
   if (parent < 0) return;
   auto str = [](const char* s) {
     Value v;
@@ -539,6 +537,7 @@ void add_smc() {
   n.planes = 1;
   n.props.t = Value::kDict;
   n.props.dict = {{"IOClass", str("AppleSMCKeysEndpoint")},
+                  {"IOProviderClass", str("IOResources")},
                   {"IOUserClientClass", str("AppleSMCClient")}};
   n.parent = parent;
   g_nodes[parent].children.push_back(static_cast<int>(g_nodes.size()));
@@ -2053,6 +2052,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         if (selector > 2) { out.ret = kIOReturnUnsupported; return true; }
         if (selector == 2) {
           if (inband.size() < kBlock || inband_out < kBlock) { out.ret = kIOReturnBadArgument; return true; }
+          inband_out = kBlock;  // the reply is the block, whatever room the caller gave
           memcpy(obytes.data(), inband.data(), kBlock);
           const uint8_t command = static_cast<uint8_t>(inband[kCommand]);
           obytes[kResult] = command == kGetKeyFromIndex ? kKeyIndexRangeError : kKeyNotFound;
