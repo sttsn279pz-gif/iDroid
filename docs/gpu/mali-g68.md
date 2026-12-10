@@ -41,10 +41,11 @@ the scheduler does not boost it as it boosts the app in front.
 On the A35, with the Home Screen and Settings:
 
 - iOS boots to the Home Screen; Settings and its lists draw correctly; no pipeline is refused.
-- Paging the Home Screen: 30 to 49 frames a second with the host on the big cores (20 to 26
-  left to the scheduler). Each frame takes about 4 ms of the GPU's time, so the GPU is not
-  what limits it: most of the host's time goes to waiting in the kext call that takes
-  answers (selector 0x107).
+- Paging the Home Screen: about 25 frames a second, steady (one run with the host just
+  pinned showed 30 to 49, which later runs did not repeat). Each frame takes about 4 ms of
+  the GPU's time, so the GPU is not what limits it: most of the host's time goes to waiting
+  in the kext call that takes answers (selector 0x107). The phone is short of memory with
+  iOS running (about 100 MB free, 2.3 GB in swap).
 
 ## Not yet
 

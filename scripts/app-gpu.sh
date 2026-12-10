@@ -24,7 +24,11 @@
 #   HOST_FLAGS      the host's options (-v)
 set -eu
 . "$(dirname "$0")/../gpu/env.sh"
-: "${ANDROID_SERIAL:?the device}"
+# Without ANDROID_SERIAL, the one phone adb has.
+if [ -z "${ANDROID_SERIAL:-}" ]; then
+  ANDROID_SERIAL=$(adb get-serialno 2>/dev/null) || { echo "app-gpu: no phone on adb (or more than one: set ANDROID_SERIAL)" >&2; exit 1; }
+fi
+export ANDROID_SERIAL
 PKG=dev.idroid.panel
 STAGE=/data/local/tmp/idroid-app-gpu
 SOCKET=@$PKG.gpu
@@ -68,8 +72,7 @@ R=${REFRESH:-$(adb shell dumpsys display 2>/dev/null | grep -a -o 'supportedRefr
     tr -c '0-9.\n' ' ' | tr ' ' '\n' | sort -n | tail -1 | cut -d. -f1)}
 # The host is no process of the app's (it is adbd's child, in no cgroup of the app's), so the
 # scheduler does not boost it as it boosts the app in front: it runs on the fastest cores
-# (cpuinfo_max_freq), where the CPUs differ. On the Exynos 1380 (Galaxy A35) a page drag shows
-# 30 to 49 frames a second there, against 20 to 26 left to the scheduler.
+# (cpuinfo_max_freq), where the CPUs differ.
 BIG=$(adb shell 'm=0; for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo_max_freq; do v=$(cat $f); [ $v -gt $m ] && m=$v; done; mask=0; for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo_max_freq; do c=${f#/sys/devices/system/cpu/cpu}; c=${c%%/*}; [ $(cat $f) -eq $m ] && mask=$((mask | (1 << c))); done; printf %x $mask' | tr -d '\r')
 [ -n "$BIG" ] && [ "$BIG" != 0 ] || BIG=ff
 # Gpu.options: what the app's own boot with the GPU gives ikernel.
