@@ -24,6 +24,7 @@
 #include "shm.h"
 #include "proc.h"
 #include "iosurface.h"
+#include "iokit.h"
 #include "memobj.h"
 #include "vm.h"
 
@@ -38,7 +39,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--panel-port N] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
+          "[--panel-port N] [--refresh HZ] [--display-scale 2|3] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
           "[--scratch DIR] [--battery-socket PATH] "
           "/guest/program [args...]\n");
   exit(2);
@@ -49,7 +50,7 @@ uint32_t parse_log(const char* s) {
   struct { const char* n; Log l; } kNames[] = {
       {"trap", Log::kTrap}, {"missing", Log::kMissing}, {"load", Log::kLoad},
       {"vm", Log::kVm}, {"path", Log::kPath}, {"enter", Log::kEnter}, {"caller", Log::kCaller},
-      {"frames", Log::kFrames}};
+      {"frames", Log::kFrames}, {"traps", Log::kTraps}};
   char buf[256];
   snprintf(buf, sizeof buf, "%s", s);
   for (char* tok = strtok(buf, ","); tok; tok = strtok(nullptr, ","))
@@ -125,6 +126,12 @@ int main(int argc, char** argv) {
         snprintf(beat, sizeof beat, "CA_HEARTBEAT_RATE=%d", hz);
         proc::g_panel_env = beat;
       }
+    }
+    else if (!strcmp(argv[i], "--display-scale") && i + 1 < argc) {
+      // The panel's UI scale: 3 (iPhone14,7's, 1170 x 2532) or 2 (780 x 1688): a GPU that
+      // fills fewer pixels a frame draws more frames.
+      const int scale = atoi(argv[++i]);
+      if (scale == 2 || scale == 3) iokit::set_display_scale(static_cast<uint32_t>(scale));
     }
     else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];

@@ -60,8 +60,12 @@ constexpr int32_t kIOReturnNoMemory = static_cast<int32_t>(0xe00002bd);
 constexpr int32_t kIOReturnNoSpace = static_cast<int32_t>(0xe00002db);
 constexpr uint32_t kWrappedKeyMagic = 0x574b4449;  // 'IDKW': AppleKeyStore wrapped keys
 
-// The built-in panel the framebuffer service reports (iPhone14,7).
-constexpr uint32_t kPanelWidth = 1170, kPanelHeight = 2532, kPanelPpi = 460;
+// The built-in panel the framebuffer service reports (iPhone14,7): 390 x 844 points at its UI
+// scale, 3 (1170 x 2532 at 460 ppi). --display-scale 2 makes it 780 x 1688 of the same size:
+// 4/9 of the pixels to draw.
+uint32_t g_ui_scale = 3;
+uint32_t kPanelWidth = 1170, kPanelHeight = 2532;
+float kPanelPpi = 460;
 bool g_panel_on = true;  // as iBoot leaves it, showing the logo
 
 // ---- values (OSObject trees) ---------------------------------------------------------------
@@ -543,6 +547,19 @@ void add_smc() {
   g_nodes[parent].children.push_back(static_cast<int>(g_nodes.size()));
   g_nodes.push_back(std::move(n));
 }
+
+}  // namespace
+
+void set_display_scale(uint32_t scale) {
+  // The panel's pixels at 2 of its 3: iOS lays out the same points (its scale is the device
+  // tree's and MobileGestalt's, unchanged) and Core Animation draws into 780 x 1688.
+  g_ui_scale = scale;
+  kPanelWidth = 390 * scale;
+  kPanelHeight = 844 * scale;
+  kPanelPpi = 460.0f * static_cast<float>(scale) / 3.0f;
+}
+
+namespace {
 
 void load() {
   if (g_loaded) return;
@@ -1326,7 +1343,7 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   // A contact that begins at the rim of the sensor is a finger coming in over the edge
   // of the glass; the sensor says so, and edge swipes (Home, Control Center, back) are
   // only recognized for touches that began that way. 2 mm of the panel count as the rim.
-  constexpr float kRimX = 2.0f / 25.4f * kPanelPpi / kPanelWidth, kRimY = 2.0f / 25.4f * kPanelPpi / kPanelHeight;
+  const float kRimX = 2.0f / 25.4f * kPanelPpi / kPanelWidth, kRimY = 2.0f / 25.4f * kPanelPpi / kPanelHeight;
   // The sensor keeps saying so for every report of that contact, to its lift: UIKit's edge pan
   // recognizers read the flag from each sample, and one that needs some travel before it
   // begins (the Home gesture from the bottom edge) fails on moves without it.
@@ -1993,7 +2010,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           oscal[0] = kPanelWidth;
           oscal[1] = kPanelHeight;
         } else if (selector == 28 && scalar_out >= 1) {  // GetDotPitch
-          oscal[0] = kPanelPpi;
+          oscal[0] = static_cast<uint64_t>(kPanelPpi + 0.5f);
         } else if (selector == 29 && inband_out >= 8) {  // GetDisplayArea: mm, two floats
           float mm[2] = {kPanelWidth * 25.4f / kPanelPpi, kPanelHeight * 25.4f / kPanelPpi};
           memcpy(obytes.data(), mm, 8);

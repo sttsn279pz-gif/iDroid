@@ -21,5 +21,7 @@ uint64_t user_client_trap(const uint64_t* a);
 
 // In a fork's child: the display's swaps are shown by a thread of the parent's.
 void reset_after_fork();
+// --display-scale: the panel's UI scale (3, as iPhone14,7's; 2: 780 x 1688, 4/9 of the pixels).
+void set_display_scale(uint32_t scale);
 
 }  // namespace idroid::iokit
