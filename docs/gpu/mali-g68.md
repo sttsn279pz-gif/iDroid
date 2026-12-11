@@ -62,3 +62,20 @@ On the A35, with the Home Screen and Settings:
   reach the GPU path yet.
 - The app's own boot does not offer the GPU on this phone yet: its Gpu check runs the
   packaged host, which refuses the driver. A package built from this tree would take it.
+
+## Faster settings and measuring
+
+- `IKERNEL_FLAGS="--display-scale 2"` gives iOS a 780 x 1688 panel in place of 1170 x 2532:
+  the same layout, 4/9 of the pixels to draw. The App Library goes from 9 to 13 frames a
+  second, and text stays sharp on the A35's screen.
+- The Cortex-A78 and A55 have no pointer authentication. ikernel now rewrites it in dyld, the
+  programs and every Mach-O dyld maps (the shared cache already was), and computes PACGA as
+  EOR: idle iOS went from about 3 cores to 0.5-1. corecrypto keeps its own (its self-test
+  hashes its code). `fwprep cache -patch-only -nopacga` also rewrites the cache's PACGA, but
+  that cache booted to a black screen here, so it is off by default.
+- `IKERNEL_FLAGS="--log traps"`: each process's emulated instructions a second, and where.
+- `HOST_ENV="M2V_PASS_TIMES=1"`: the GPU time of each kind of render pass and dispatch, every
+  2 s, in `files/gpu-host-dev.log`. On the App Library about nine full-screen passes a frame
+  take ~4.6 ms each, and Core Animation's blur downsample (`variable_blur_downsample`, a 20 x 20
+  kernel written for Apple's GPUs) 12-25 ms a dispatch: the GPU, at 949 MHz and 95 % busy, is
+  the limit there.
