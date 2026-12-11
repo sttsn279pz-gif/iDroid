@@ -40,6 +40,10 @@ struct Image {
 int map_dylinker(const char* guest_path, Image* out);
 // Rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in a writable code range.
 void rewrite_tpidrro(uint64_t addr, uint64_t len);
+// On a host without PAuth (or PACGA): the pointer authentication instructions of the Mach-O
+// whose header is at `addr`, in its instruction sections within addr+len, in their plain forms,
+// as fwprep rewrites the shared cache's; each would otherwise be a trap.
+void rewrite_pauth(uint64_t addr, uint64_t len);
 // Maps a thin arm64/arm64e MH_EXECUTE. Returns 0 or a Darwin errno.
 int map_executable(const char* guest_path, Image* out);
 

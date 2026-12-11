@@ -21,7 +21,6 @@ namespace idroid::isa_compat {
 namespace {
 
 bool g_jscvt, g_address_pac, g_generic_pac, g_rcpc;
-std::array<uint64_t, 2> g_generic_key;
 
 fpsimd_context* fp_context(mcontext_t& m) {
   auto* p = m.__reserved;
@@ -80,37 +79,11 @@ bool jscvt(mcontext_t& m, uint32_t insn) {
   return true;
 }
 
-// Software PACGA yields a keyed 32-bit code in the upper half of the result.
-// Keep the key across guest forks so related processes compute the same code.
-uint64_t generic_code(uint64_t pointer, uint64_t modifier) {
-  const auto [k0, k1] = g_generic_key;
-  uint64_t v0 = 0x736f6d6570736575ull ^ k0;
-  uint64_t v1 = 0x646f72616e646f6dull ^ k1;
-  uint64_t v2 = 0x6c7967656e657261ull ^ k0;
-  uint64_t v3 = 0x7465646279746573ull ^ k1;
-  // SipHash-2-4 over the two 64-bit operands.
-  const auto round = [&] {
-    v0 += v1;
-    v1 = std::rotl(v1, 13) ^ v0;
-    v0 = std::rotl(v0, 32);
-    v2 += v3;
-    v3 = std::rotl(v3, 16) ^ v2;
-    v0 += v3;
-    v3 = std::rotl(v3, 21) ^ v0;
-    v2 += v1;
-    v1 = std::rotl(v1, 17) ^ v2;
-    v2 = std::rotl(v2, 32);
-  };
-  for (const uint64_t word : {pointer, modifier, uint64_t{16} << 56}) {
-    v3 ^= word;
-    round();
-    round();
-    v0 ^= word;
-  }
-  v2 ^= 0xff;
-  for (unsigned i = 0; i < 4; ++i) round();
-  return (v0 ^ v1 ^ v2 ^ v3) & 0xffffffff00000000ull;
-}
+// Software PACGA: Xn EOR Xm, keyless. What fwprep and the loader rewrite PACGA to where
+// Xm is not SP (one instruction each, no trap), so code rewritten and code that traps compute
+// the same: a PACGA result is only ever compared with another, and no secret is kept from a
+// guest that runs with its address keys off.
+uint64_t generic_code(uint64_t pointer, uint64_t modifier) { return pointer ^ modifier; }
 
 // The cache already contains unsigned addresses and ikernel disables guest
 // address-authentication keys on hosts that implement them. The shared cache's
@@ -205,12 +178,13 @@ void init() {
   g_address_pac = !(hwcap & HWCAP_PACA);
   g_generic_pac = !(hwcap & HWCAP_PACG);
   g_rcpc = !(hwcap & HWCAP_LRCPC);
-  if (g_generic_pac && getrandom(g_generic_key.data(), sizeof g_generic_key, 0) != sizeof g_generic_key)
-    fatal("cannot initialize software PACGA key");
   if (g_jscvt || g_address_pac || g_generic_pac || g_rcpc)
     ILOG(kLoad, "software ARM64 instructions:%s%s%s%s", g_jscvt ? " JSCVT" : "",
          g_address_pac ? " address PAuth" : "", g_generic_pac ? " PACGA" : "", g_rcpc ? " RCpc" : "");
 }
+
+bool lacks_address_pac() { return g_address_pac; }
+bool lacks_generic_pac() { return g_generic_pac; }
 
 bool emulate(ucontext_t* uc) {
   if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc) return false;

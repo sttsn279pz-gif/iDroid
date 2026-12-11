@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "loader.h"
+#include "isa_compat.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -523,6 +524,84 @@ void reset_and_map_shared_cache(const char* guest_dir) {
   map_shared_cache(guest_dir);
 }
 
+namespace {
+
+// fwprep's plain forms of the pointer authentication instructions (tools/fwprep/cache.go:
+// plainPauth, and XPACI for a host without PAuth), and PACGA as EOR: what ikernel's software
+// PACGA computes (isa_compat.cpp), so code rewritten here and code that still traps agree.
+uint32_t plain_pauth(uint32_t w, bool pac, bool pacga) {
+  if (pacga && (w & 0xFFE0FC00u) == 0x9AC03000u && ((w >> 16) & 31) != 31)
+    return 0xCA000000u | (w & 0x001F03FFu);  // EOR Xd, Xn, Xm
+  if (!pac) return 0;
+  if (w == 0xD65F0BFFu || w == 0xD65F0FFFu) return 0xD65F03C0u;  // RETAA/RETAB -> RET
+  if ((w & 0xFFDFF800u) == 0xD71F0800u || ((w & 0xFFDFF800u) == 0xD61F0800u && (w & 31) == 31))
+    return 0xD61F0000u | (w & (1u << 21)) | (w & (31u << 5));  // BRAA.. -> BR/BLR Xn
+  if ((w & 0xFFFFE000u) == 0xDAC10000u || ((w & 0xFFFFE000u) == 0xDAC12000u && ((w >> 5) & 31) == 31) ||
+      (w & 0xFFFFFFE0u) == 0xDAC147E0u || (w & 0xFFFFFFE0u) == 0xDAC143E0u)
+    return 0xD503201Fu;  // PAC*/AUT*, XPACD, XPACI -> NOP
+  if ((w & 0xFF200400u) == 0xF8200400u) {  // LDRAA/LDRAB
+    const uint32_t rn = (w >> 5) & 31, rt = w & 31;
+    const int32_t off = (static_cast<int32_t>((w >> 12) & 0x1FF) - static_cast<int32_t>((w >> 13) & 0x200)) * 8;
+    if (w & (1u << 11)) {
+      if (rn == rt || off < -256 || off > 255) return 0;
+      return 0xF8400C00u | (static_cast<uint32_t>(off) & 0x1FF) << 12 | rn << 5 | rt;
+    }
+    if (off >= 0) return 0xF9400000u | static_cast<uint32_t>(off / 8) << 10 | rn << 5 | rt;
+    if (off >= -256) return 0xF8400000u | (static_cast<uint32_t>(off) & 0x1FF) << 12 | rn << 5 | rt;
+  }
+  return 0;
+}
+
+}  // namespace
+
+void rewrite_pauth(uint64_t addr, uint64_t len) {
+  const bool pac = isa_compat::lacks_address_pac(), pacga = isa_compat::lacks_generic_pac();
+  if ((!pac && !pacga) || len < 32) return;
+  const auto* h = reinterpret_cast<const uint32_t*>(addr);
+  if (h[0] != 0xFEEDFACFu || h[1] != 0x0100000Cu) return;  // a 64-bit arm64 Mach-O header
+  const uint32_t ncmds = h[4], sizeofcmds = h[5];
+  if (sizeofcmds > len - 32) return;
+  const auto* cmds = reinterpret_cast<const uint8_t*>(addr + 32);
+  // The slide: where the segment that maps the file's start was linked against where it is.
+  int64_t slide = 0;
+  bool found = false;
+  for (uint32_t i = 0, at = 0; i < ncmds && at + 8 <= sizeofcmds; ++i) {
+    const uint32_t cmd = rd<uint32_t>(cmds + at), size = rd<uint32_t>(cmds + at + 4);
+    if (size < 8 || size > sizeofcmds - at) break;
+    if (cmd == 0x19 && size >= 72 && rd<uint64_t>(cmds + at + 40) == 0 && rd<uint64_t>(cmds + at + 48)) {
+      slide = static_cast<int64_t>(addr - rd<uint64_t>(cmds + at + 24));
+      found = true;
+    }
+    at += size;
+  }
+  if (!found) return;
+  uint64_t hits = 0;
+  for (uint32_t i = 0, at = 0; i < ncmds && at + 8 <= sizeofcmds; ++i) {
+    const uint32_t cmd = rd<uint32_t>(cmds + at), size = rd<uint32_t>(cmds + at + 4);
+    if (size < 8 || size > sizeofcmds - at) break;
+    if (cmd == 0x19 && size >= 72 && (rd<uint32_t>(cmds + at + 60) & 4)) {
+      const uint32_t nsects = rd<uint32_t>(cmds + at + 64);
+      for (uint32_t s = 0; s < nsects && 72 + (s + 1) * 80ull <= size; ++s) {
+        const uint8_t* sect = cmds + at + 72 + s * 80;
+        if (!(rd<uint32_t>(sect + 64) & 0x80000400u)) continue;  // instructions only
+        const uint64_t from = rd<uint64_t>(sect + 32) + static_cast<uint64_t>(slide);
+        const uint64_t ssize = rd<uint64_t>(sect + 40);
+        if (from < addr || from + ssize > addr + len) continue;  // in this mapping only
+        auto* w = reinterpret_cast<uint32_t*>(from);
+        for (uint64_t k = 0; k < ssize / 4; ++k) {
+          if (const uint32_t p = plain_pauth(w[k], pac, pacga)) w[k] = p, ++hits;
+        }
+      }
+    }
+    at += size;
+  }
+  if (hits) {
+    __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
+    ILOG(kLoad, "rewrote %llu pointer authentication instructions at %#llx", (unsigned long long)hits,
+         (unsigned long long)addr);
+  }
+}
+
 void rewrite_tpidrro(uint64_t addr, uint64_t len) {
   // mrs xN, tpidrro_el0 -> mov xN, x18 (guest thread pointer lives in x18);
   // mrs xN, tpidr_el0   -> mov xN, xzr (guest CPU 0; TPIDR_EL0 holds ThreadHost*).
@@ -601,6 +680,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
           if (mapped > filesize) memset(reinterpret_cast<void*>(vmaddr + filesize), 0, mapped - filesize);
           if (initprot & 4) {
             rewrite_tpidrro(vmaddr, filesize);
+            if (fileoff == 0) rewrite_pauth(vmaddr, filesize);
             if (filetype == 7 && dyld_tramp) {
               // Rewrite standalone /usr/lib/dyld's svc #0x80 sites to the adjacent trampoline page.
               auto* w = reinterpret_cast<uint32_t*>(vmaddr);

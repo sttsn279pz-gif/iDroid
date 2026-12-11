@@ -181,6 +181,9 @@ const (
 	xpacdMask      = 0xFFFFFFE0
 	xpacd          = 0xDAC147E0 // XPACD Xd
 	xpaci          = 0xDAC143E0 // XPACI Xd
+	pacgaMask      = 0xFFE0FC00
+	pacga          = 0x9AC03000 // PACGA Xd, Xn, Xm
+	eorReg         = 0xCA000000 // EOR Xd, Xn, Xm
 	stubLoad       = 0xF9400230 // LDR X16, [X17]
 	stubBranch     = 0xD71F0A11 // BRAA X16, X17
 	ldraaMask      = 0xFF200400
@@ -300,6 +303,9 @@ func rewriteCode(b []byte, m mapping, o Options) int {
 					if p == 0 && o.Ldar {
 						p = plainLdapr(w)
 					}
+					if p == 0 && o.NoPacga && w&pacgaMask == pacga && (w>>16)&0x1F != 0x1F {
+						p = eorReg | w&0x001F03FF // EOR Xd, Xn, Xm
+					}
 					if p != 0 {
 						le.PutUint32(b[off:], p)
 						n++
@@ -367,6 +373,10 @@ func applyCodePatches(b []byte) (int, error) {
 type Options struct {
 	Ldar    bool // LDAPR to LDAR: for a host without RCpc
 	NoPauth bool // XPACI to NOP, the stubs' BRAA to BR: for a host without PAuth
+	// PACGA Xd, Xn, Xm (Xm not SP) to EOR Xd, Xn, Xm: for a host without PACGA, where each is
+	// a trap and ikernel's software PACGA is that EOR (kernel/isa_compat.cpp). A PACGA result
+	// is only compared with another, so any function the whole system computes alike serves.
+	NoPacga bool
 }
 
 // HostOptions are the options for the machine fwprep runs on (the phone, when the app
@@ -379,6 +389,7 @@ func HostOptions() Options {
 	return Options{
 		Ldar:    runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && !hostHWCap(hwcapLRCPC),
 		NoPauth: linux && runtime.GOARCH == "arm64" && !hostHWCap(hwcapPACA),
+		NoPacga: linux && runtime.GOARCH == "arm64" && !hostHWCap(hwcapPACG),
 	}
 }
 
@@ -386,6 +397,7 @@ const (
 	atHWCap    = 16
 	hwcapLRCPC = 1 << 15
 	hwcapPACA  = 1 << 30
+	hwcapPACG  = 1 << 31
 )
 
 // hostHWCap reports whether AT_HWCAP has bit; true where the auxiliary vector cannot be read.
@@ -497,7 +509,7 @@ func mapFile(path string, fn func(b []byte) error) error {
 }
 
 // patchCache makes the code patches alone, in a prepared cache: for a patch added since.
-func patchCache(dir string) error {
+func patchCache(dir string, o Options) error {
 	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
 		return err
@@ -509,6 +521,13 @@ func patchCache(dir string) error {
 		if err := mapFile(p, func(b []byte) error {
 			if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
 				return nil
+			}
+			// The code rewrites again: each matches only what it has not yet rewritten, so a
+			// cache prepared before one of them was added (PACGA) gets it now.
+			for _, m := range plainMappings(b) {
+				if m.initp&4 != 0 {
+					rewriteCode(b, m, o)
+				}
 			}
 			_, err := applyCodePatches(b)
 			return err
@@ -559,13 +578,14 @@ func cacheCmd(args []string) error {
 	o := HostOptions()
 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
+	fl.BoolVar(&o.NoPacga, "nopacga", o.NoPacga, "rewrite PACGA to EOR, for a device without it (the default on such a device)")
 	fl.Parse(args)
 	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
 		usage()
 	}
 	dir := fl.Arg(0)
 	if *patchOnly {
-		return patchCache(dir)
+		return patchCache(dir, o)
 	}
 	if *from != "" {
 		if err := cloneCache(*from, dir); err != nil {
