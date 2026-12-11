@@ -22,6 +22,7 @@
 # log is files/gpu-host-dev.log. Needs a debuggable package (run-as), as the release one is.
 #   ANDROID_SERIAL  the phone            REFRESH  the screen's fastest refresh rate (asked)
 #   HOST_FLAGS      the host's options (-v)
+#   HOST_ENV        the host's environment, NAME=value ... (M2V_PASS_TIMES=1: the GPU time of each pass)
 #   IKERNEL_FLAGS   more of ikernel's options (--log frames)
 #   IKERNEL=1       boot iOS with build/android/ikernel (scripts/build.sh) in place of the
 #                   package's: it is pushed to files/dev/bin and started as the app does, before
@@ -100,7 +101,7 @@ cd /data/user/0/$PKG/files || exit 1
 cp $STAGE/ikernel.args ikernel.args
 : > no-gpu
 mkdir -p gpu/tmp && cd gpu
-HOME=\$PWD TMPDIR=\$PWD/tmp setsid taskset $BIG ../dev/bin/gpu-host ${HOST_FLAGS:--v} --display '$LIBS/libidroidrelay.so' $SOCKET \
+HOME=\$PWD TMPDIR=\$PWD/tmp ${HOST_ENV:-} setsid taskset $BIG ../dev/bin/gpu-host ${HOST_FLAGS:--v} --display '$LIBS/libidroidrelay.so' $SOCKET \
     > ../gpu-host-dev.log 2>&1 < /dev/null &
 echo \$! > ../gpu-host-dev.pid
 i=0; until grep -q 'listening on' ../gpu-host-dev.log 2>/dev/null || [ \$i -ge 150 ]; do sleep 0.1; i=\$((i+1)); done

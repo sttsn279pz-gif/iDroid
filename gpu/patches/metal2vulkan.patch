@@ -510,7 +510,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..784988530109433f64f2b74df188c825
          counters.read_cache_data();
          // SAFETY: the cache is the device's.
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..ff3ef5728ef179ed51e95e4a1525195bde5b51bc 100644
+index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..307c5acd16b46b1b32d1f457c1f5d3c8cd956f08 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
 @@ -266,16 +266,28 @@ pub(crate) struct Core {
@@ -610,7 +610,12 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..ff3ef5728ef179ed51e95e4a1525195b
              )
          };
          let (memory_types, done, arrays, (layout, planes_layout, inputs_layout)) = match made {
-@@ -860,7 +898,9 @@ impl Device {
+@@ -856,11 +894,14 @@ impl Device {
+         );
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         let unified_memory = unified_memory && !options.two_copies;
++        crate::passprof::init(&device, properties.properties.limits.timestamp_period);
+         let ticks = Ticks::new(
              properties.properties.limits.timestamp_period,
              families[family as usize].timestamp_valid_bits,
          );
@@ -621,7 +626,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..ff3ef5728ef179ed51e95e4a1525195b
          // SAFETY: the device was made from `raw` with `capabilities.extensions`.
          let imports = unsafe {
              Imports::new(
-@@ -941,6 +981,9 @@ impl Device {
+@@ -941,6 +982,9 @@ impl Device {
              arena_budget: crate::arena::budget(&capabilities.memory, max_block_len),
              max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
          };
@@ -631,7 +636,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..ff3ef5728ef179ed51e95e4a1525195b
          let resolve_modes = ResolveModes {
              depth: vulkan12.supported_depth_resolve_modes,
              stencil: vulkan12.supported_stencil_resolve_modes,
-@@ -978,10 +1021,13 @@ impl Device {
+@@ -978,10 +1022,13 @@ impl Device {
              coherence: crate::coherence::Coherence::of(&capabilities.memory, memory_types, atom),
              device_local,
              unified_memory,
@@ -645,7 +650,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..ff3ef5728ef179ed51e95e4a1525195b
              render_passes,
              fault,
              mesh,
-@@ -1725,8 +1771,10 @@ unsafe fn description(
+@@ -1725,8 +1772,10 @@ unsafe fn description(
      // SAFETY: the caller's contract.
      let described =
          unsafe { DeviceDescription::query(instance, raw, ApiVersion::from_packed(floor::VERSION)) };
@@ -657,7 +662,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..ff3ef5728ef179ed51e95e4a1525195b
          .map_err(Error::translation)
  }
  
-@@ -1789,89 +1837,120 @@ unsafe fn consumer_features(
+@@ -1789,89 +1838,120 @@ unsafe fn consumer_features(
  /// # Safety
  ///
  /// `device` was made with `capabilities.features`, and its `maxPushConstantsSize` is at least
@@ -845,7 +850,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..ff3ef5728ef179ed51e95e4a1525195b
      let (done, arrays, layouts) = made?;
      Ok((memory_types, done, arrays, layouts))
  }
-@@ -2031,6 +2110,14 @@ impl Core {
+@@ -2031,6 +2111,14 @@ impl Core {
          self.unified_memory
      }
  
@@ -1911,6 +1916,29 @@ index 0000000000000000000000000000000000000000..b8cb81dd511a223d3d819fe3f4285bef
 +        }
 +    }
 +}
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 61436ec22b3bc94465caddd4170489a790cd131a..f0b4f5845d0136a512060d1af6acd60611c5c81b 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -2543,6 +2543,10 @@ impl Building {
+             if !push.is_empty() && self.push_needed(push) {
+                 device.cmd_push_constants(command, core.layout, PUSH_STAGES, 0, push);
+             }
++            crate::passprof::begin(command, || match *launch {
++                Launch::Direct(g) => format!("C{}x{}x{}", g[0], g[1], g[2]),
++                Launch::Indirect(..) => "Cindirect".into(),
++            });
+             match *launch {
+                 Launch::Direct(groups) => {
+                     device.cmd_dispatch(command, groups[0], groups[1], groups[2]);
+@@ -2552,6 +2556,7 @@ impl Building {
+                     device.cmd_dispatch_indirect(command, reached, at + offset);
+                 }
+             }
++            crate::passprof::end(command);
+         }
+         Ok(())
+     }
 diff --git a/crates/metal2vulkan-runtime/src/fill.rs b/crates/metal2vulkan-runtime/src/fill.rs
 index 066945f6a9e8d94b8bf63a2e3608f190c9acba74..b2b179eaa2bcff018fbca5111c4e7eb914911353 100644
 --- a/crates/metal2vulkan-runtime/src/fill.rs
@@ -2875,7 +2903,7 @@ index 0000000000000000000000000000000000000000..3b6e6158c4fa8c25c5eb4450012f8fdd
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index e9d61d2ac604e26ceab20e83f8e39c050ff4c751..ab9a61c983b4697477115c640b95637e8f95288a 100644
+index e9d61d2ac604e26ceab20e83f8e39c050ff4c751..2f3c17f41654dd3384edd85dc6e9702cd726c36b 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
 @@ -27,6 +27,9 @@ mod d3d11;
@@ -2888,6 +2916,14 @@ index e9d61d2ac604e26ceab20e83f8e39c050ff4c751..ab9a61c983b4697477115c640b95637e
  mod encoder;
  mod error;
  mod event;
+@@ -50,6 +53,7 @@ mod mesh_draw;
+ mod over;
+ mod own;
+ mod pass;
++mod passprof;
+ mod pipeline;
+ mod pixel_format_info;
+ mod places;
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
 index 45de8de36205079ee291d19411ce04e9ca03bf13..1520ed1f2a9259a9bb05008b6b0bf6e37fafc256 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
@@ -2941,8 +2977,198 @@ index 45de8de36205079ee291d19411ce04e9ca03bf13..1520ed1f2a9259a9bb05008b6b0bf6e3
      let layout = match attachment.home {
          vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => vk::ImageLayout::ATTACHMENT_OPTIMAL,
          home => home,
+diff --git a/crates/metal2vulkan-runtime/src/passprof.rs b/crates/metal2vulkan-runtime/src/passprof.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c132bdcf556a2c1ed228a62788c9bd32cdc6eef
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/passprof.rs
+@@ -0,0 +1,184 @@
++// SPDX-License-Identifier: MIT OR Apache-2.0
++//! `M2V_PASS_TIMES`, a diagnostic: the GPU time of each render pass and dispatch, by kind.
++//!
++//! Each render pass (and each resumption of one an encoder interrupted) and each dispatch is
++//! bracketed by two timestamps written at the bottom of the pipe, so each span is the GPU time
++//! from the end of the work before it to its own end: spans add up, without overlap, to the
++//! command buffer's run less its copies and barriers. About once a second the spans that
++//! completed are read and summed by kind (a pass's extent, `+` where it was resumed; a dispatch's
++//! groups), and the costliest kinds are written to stderr. Unset, nothing is recorded.
++
++use ash::vk;
++use std::collections::HashMap;
++use std::sync::{Mutex, OnceLock, PoisonError};
++use std::time::Instant;
++
++const QUERIES: u32 = 1 << 16;
++
++struct Prof {
++    device: ash::Device,
++    pool: vk::QueryPool,
++    period: f64,
++    state: Mutex<State>,
++}
++
++struct State {
++    next: u32,
++    /// Per command buffer: its last stamp and what it closed.
++    last: HashMap<u64, (u32, String)>,
++    recorded: Vec<(u32, u32, String)>,
++    sums: HashMap<String, (u64, u32)>,
++    read: Instant,
++    shown: Instant,
++}
++
++static PROF: OnceLock<Option<Prof>> = OnceLock::new();
++
++/// At the device's creation: makes the pool where `M2V_PASS_TIMES` is set.
++pub(crate) fn init(device: &ash::Device, period: f32) {
++    PROF.get_or_init(|| {
++        std::env::var_os("M2V_PASS_TIMES")?;
++        let info = vk::QueryPoolCreateInfo::default()
++            .query_type(vk::QueryType::TIMESTAMP)
++            .query_count(QUERIES);
++        // SAFETY: the info is complete.
++        let pool = unsafe { device.create_query_pool(&info, None) }.ok()?;
++        // SAFETY: the device enables hostQueryReset; nothing names the new pool.
++        unsafe { device.reset_query_pool(pool, 0, QUERIES) };
++        eprintln!("metal2vulkan: M2V_PASS_TIMES: timing each pass and dispatch");
++        Some(Prof {
++            device: device.clone(),
++            pool,
++            period: f64::from(period),
++            state: Mutex::new(State {
++                next: 0,
++                last: HashMap::new(),
++                recorded: Vec::new(),
++                sums: HashMap::new(),
++                read: Instant::now(),
++                shown: Instant::now(),
++            }),
++        })
++    });
++}
++
++fn prof() -> Option<&'static Prof> {
++    PROF.get()?.as_ref()
++}
++
++fn stamp(p: &Prof, command: vk::CommandBuffer, query: u32) {
++    // SAFETY: the buffer records outside any rendering; the query was reset on the host.
++    unsafe {
++        (p.device).cmd_write_timestamp2(command, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, p.pool, query)
++    };
++}
++
++/// Takes the next query; where it opens a new block of 4096, resets that block on the host: its
++/// stamps were written 60000 stamps ago, long complete and read.
++fn take(p: &Prof, s: &mut State) -> u32 {
++    let q = s.next;
++    s.next = (s.next + 1) % QUERIES;
++    if q % 4096 == 0 {
++        s.recorded.retain(|r| r.0 / 4096 != q / 4096 && r.1 / 4096 != q / 4096);
++        // SAFETY: as above, a diagnostic's assumption.
++        unsafe { p.device.reset_query_pool(p.pool, q, 4096) };
++    }
++    q
++}
++
++/// A stamp in `command`: the span from its last stamp is `gap` (the work between the last
++/// labelled work and this), unless the last stamp opened labelled work.
++fn mark(p: &Prof, s: &mut State, command: vk::CommandBuffer, closes: Option<String>, opens: Option<String>) {
++    let q = take(p, s);
++    stamp(p, command, q);
++    let key = vk::Handle::as_raw(command);
++    if let Some((prev, what)) = s.last.remove(&key) {
++        let label = closes.unwrap_or_else(|| format!("~after {what}"));
++        s.recorded.push((prev, q, label));
++    }
++    if let Some(o) = opens {
++        s.last.insert(key, (q, o));
++    }
++}
++
++/// Before work of `label` is recorded into `command`, outside any rendering.
++pub(crate) fn begin(command: vk::CommandBuffer, label: impl FnOnce() -> String) {
++    let Some(p) = prof() else { return };
++    let mut s = p.state.lock().unwrap_or_else(PoisonError::into_inner);
++    let l = label();
++    let key = vk::Handle::as_raw(command);
++    let after = s.last.get(&key).map(|x| x.1.clone());
++    // The span since the last work ended: labelled by that work.
++    if let Some(a) = after {
++        mark(p, &mut s, command, Some(format!("~after {}", a.trim_start_matches("~after "))), Some(l));
++    } else {
++        mark(p, &mut s, command, None, Some(l));
++    }
++}
++
++/// After that work, outside any rendering.
++pub(crate) fn end(command: vk::CommandBuffer) {
++    let Some(p) = prof() else { return };
++    let mut s = p.state.lock().unwrap_or_else(PoisonError::into_inner);
++    let key = vk::Handle::as_raw(command);
++    let Some((_, what)) = s.last.get(&key).cloned() else { return };
++    mark(p, &mut s, command, Some(what.clone()), Some(format!("~after {what}")));
++    if s.read.elapsed().as_millis() < 500 {
++        return;
++    }
++    s.read = Instant::now();
++    let recorded = std::mem::take(&mut s.recorded);
++    for (a, b, label) in recorded {
++        let mut x = [0u64; 1];
++        let mut y = [0u64; 1];
++        // SAFETY: the queries are the pool's; without WAIT one not yet written answers NOT_READY.
++        let ra = unsafe { p.device.get_query_pool_results(p.pool, a, &mut x, vk::QueryResultFlags::TYPE_64) };
++        let rb = unsafe { p.device.get_query_pool_results(p.pool, b, &mut y, vk::QueryResultFlags::TYPE_64) };
++        if ra.is_err() || rb.is_err() {
++            s.recorded.push((a, b, label));
++            continue;
++        }
++        let nanos = (y[0].saturating_sub(x[0]) as f64 * p.period) as u64;
++        let e = s.sums.entry(label).or_insert((0, 0));
++        e.0 += nanos;
++        e.1 += 1;
++    }
++    if s.shown.elapsed().as_secs() < 2 {
++        return;
++    }
++    let secs = s.shown.elapsed().as_secs_f64();
++    s.shown = Instant::now();
++    let mut kinds: Vec<_> = s.sums.drain().collect();
++    kinds.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
++    let total: u64 = kinds.iter().map(|k| k.1 .0).sum();
++    let mut line = format!(
++        "metal2vulkan: pass times: {:.0} ms of GPU a second in spans;",
++        total as f64 / 1e6 / secs
++    );
++    for (label, (nanos, n)) in kinds.iter().take(14) {
++        line += &format!(
++            " {label} {:.1}ms/s ({n}x {:.2}ms);",
++            *nanos as f64 / 1e6 / secs,
++            *nanos as f64 / 1e6 / f64::from(*n)
++        );
++    }
++    eprintln!("{line}");
++}
++
++/// As `command` begins recording again: what its last recording left open is not timed.
++pub(crate) fn forget(command: vk::CommandBuffer) {
++    let Some(p) = prof() else { return };
++    let mut s = p.state.lock().unwrap_or_else(PoisonError::into_inner);
++    s.last.remove(&vk::Handle::as_raw(command));
++}
++
++/// As `command` ends recording: the span since its last work, to its end.
++pub(crate) fn close(command: vk::CommandBuffer) {
++    let Some(p) = prof() else { return };
++    let mut s = p.state.lock().unwrap_or_else(PoisonError::into_inner);
++    let key = vk::Handle::as_raw(command);
++    if let Some((_, what)) = s.last.get(&key).cloned() {
++        let what = format!("~end {}", what.trim_start_matches("~after "));
++        mark(p, &mut s, command, Some(what), None);
++    }
++}
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index 501fde870372321329312c40629048a296b9b5f9..4fb4d3c6ccb331f61b6eeb84f18b4cc474976339 100644
+index 501fde870372321329312c40629048a296b9b5f9..049385fb052c40f08e9b9f5b5183d348c514a264 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
 @@ -1781,10 +1781,23 @@ pub(crate) fn made_through_cache(
@@ -2970,6 +3196,23 @@ index 501fde870372321329312c40629048a296b9b5f9..4fb4d3c6ccb331f61b6eeb84f18b4cc4
      let pipeline = made.map_err(|(_, result)| Error::Vulkan { call, result })?[0];
      core.counters.count(Metric::PipelinesCreated);
      core.counters.rise(Gauge::Pipelines);
+@@ -3194,6 +3207,16 @@ impl Kernel {
+         let (ids, data) = self.specialization(variant, words);
+         let stage = self.create(&ids, &data);
+         let words = stage.specialize(self.code.words())?;
++        // A compute kernel's words too, by its entry and size, where `M2V_DUMP_SPIRV` names a
++        // directory to keep them in.
++        if let Some(dir) = std::env::var_os("M2V_DUMP_SPIRV") {
++            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
++            let hash = words.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, w| {
++                (h ^ u64::from(*w)).wrapping_mul(0x100_0000_01b3)
++            });
++            let name = format!("compute-{}-{hash:016x}.spv", words.len());
++            let _ = std::fs::write(std::path::Path::new(&dir).join(name), bytes);
++        }
+         // The translator pins a size only for a stage the device lists in
+         // `requiredSubgroupSizeStages`, and the encoder dispatches such a kernel only in whole
+         // subgroups of it, so its full-subgroups flag holds.
 diff --git a/crates/metal2vulkan-runtime/src/readback.rs b/crates/metal2vulkan-runtime/src/readback.rs
 index 8c9fb6a4b940fbf2d43e7ec95b57c9c8d896cd88..1ab3971151a5a3d275c2786c5fa1eebe9afe5aed 100644
 --- a/crates/metal2vulkan-runtime/src/readback.rs
@@ -2999,6 +3242,26 @@ index 8c9fb6a4b940fbf2d43e7ec95b57c9c8d896cd88..1ab3971151a5a3d275c2786c5fa1eebe
 +        .filter(|&i| unsafe { words.add(i as usize).read_volatile() } != expected(i))
 +        .count()
 +}
+diff --git a/crates/metal2vulkan-runtime/src/record.rs b/crates/metal2vulkan-runtime/src/record.rs
+index 7bb265bc5ead6dfa9485022f737d9b901112b654..6a368e08e2526f1d9d2ff680383337c0517fa07c 100644
+--- a/crates/metal2vulkan-runtime/src/record.rs
++++ b/crates/metal2vulkan-runtime/src/record.rs
+@@ -48,6 +48,7 @@ impl Recorder {
+         // SAFETY: the buffer is in its initial state: allocated now or reset with its pool.
+         unsafe { device.begin_command_buffer(buffer, &begin) }
+             .map_err(Error::vulkan("vkBeginCommandBuffer"))?;
++        crate::passprof::forget(buffer);
+         self.used += 1;
+         Ok(buffer)
+     }
+@@ -168,6 +169,7 @@ pub(crate) fn end(
+         times::write_end(device, buffer, pair.pool, pair.first);
+     }
+     // SAFETY: the buffer is recording.
++    crate::passprof::close(buffer);
+     unsafe { device.end_command_buffer(buffer) }.map_err(Error::vulkan("vkEndCommandBuffer"))
+ }
+ 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
 index 63b1cdd6a74d4c71449f439f00995abbffec951f..8ef05bc36fc3c0fa0e9238319f71f5a9a8150bf5 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
@@ -3208,10 +3471,19 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..8ef05bc36fc3c0fa0e9238319f71f5a9
          module,
          entry,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 61b0456130da71e8dff08825e847f6be9ac3fb5e..56fb081d9fffe632372c43e28c8a529574d44aa4 100644
+index 61b0456130da71e8dff08825e847f6be9ac3fb5e..46fbdb17bcde9d9a1a7d9d9b375d4653663bc9c7 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -2050,6 +2050,10 @@ impl RenderCommandEncoder {
+@@ -1255,6 +1255,8 @@ fn begin(
+     // SAFETY: the command buffer records outside any render pass and keeps each attachment's
+     // texture until it retires; each attachment, and each stand-in, is in the layout the pass
+     // names.
++    let [w, h] = pass.reach;
++    crate::passprof::begin(command, || format!("R{w}x{h}"));
+     unsafe { pass.begin(device, command, false) };
+     Ok((pass, command, visibility))
+ }
+@@ -2050,6 +2052,10 @@ impl RenderCommandEncoder {
      /// The first `count` viewports are set: each later draw records them, and one whose vertex
      /// function writes `[[viewport_array_index]]` pushes the count.
      fn viewports_set(&mut self, count: usize) {
@@ -3222,7 +3494,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..56fb081d9fffe632372c43e28c8a5295
          if count != self.viewport_count {
              self.viewport_count = count;
              self.push_filled = false;
-@@ -2528,10 +2532,10 @@ impl RenderCommandEncoder {
+@@ -2528,10 +2534,10 @@ impl RenderCommandEncoder {
              .expect("an encoder holds its command buffer's recording until it ends");
          if self.inputs.is_none() {
              let set = building.input_set(core)?;
@@ -3237,7 +3509,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..56fb081d9fffe632372c43e28c8a5295
                  .take(IN_PLACE_COLORS as usize)
                  .enumerate()
                  .filter_map(|(color, t)| {
-@@ -2542,6 +2546,18 @@ impl RenderCommandEncoder {
+@@ -2542,6 +2548,18 @@ impl RenderCommandEncoder {
                      Some((color as u32, [info]))
                  })
                  .collect();
@@ -3256,7 +3528,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..56fb081d9fffe632372c43e28c8a5295
              let writes: Vec<vk::WriteDescriptorSet> = (infos.iter())
                  .map(|(color, info)| {
                      vk::WriteDescriptorSet::default()
-@@ -2570,7 +2586,10 @@ impl RenderCommandEncoder {
+@@ -2570,7 +2588,10 @@ impl RenderCommandEncoder {
          let core = &*self.core;
          let building = (self.building.as_mut())
              .expect("an encoder holds its command buffer's recording until it ends");
@@ -3268,7 +3540,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..56fb081d9fffe632372c43e28c8a5295
              let barrier = [vk::MemoryBarrier2::default()
                  .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                  .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-@@ -4401,6 +4420,11 @@ impl RenderCommandEncoder {
+@@ -4401,6 +4422,11 @@ impl RenderCommandEncoder {
                  .texture(slot)
                  .is_some_and(|t| t.held_as_words())
          });
@@ -3280,7 +3552,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..56fb081d9fffe632372c43e28c8a5295
          let pipeline = compiled.pipeline(topology, self.raster, words, self.own_inputs())?;
          let shapes = indirect.shapes(
              &self.core,
-@@ -4569,6 +4593,9 @@ impl RenderCommandEncoder {
+@@ -4569,6 +4595,9 @@ impl RenderCommandEncoder {
                      kind: DrawKind::FetchedAttachment,
                  }))
              };
@@ -3290,7 +3562,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..56fb081d9fffe632372c43e28c8a5295
              let Some(target) = (self.pass.colors.get(color as usize)).and_then(Option::as_ref)
              else {
                  return fetched();
-@@ -4576,12 +4603,22 @@ impl RenderCommandEncoder {
+@@ -4576,12 +4605,22 @@ impl RenderCommandEncoder {
              // Without the loop, a colour the pass renders as its own input attachment, which the
              // function reads through that input where its word says so, is read in place: where
              // its image holds the format itself, so the input, an attachment view, reads what the
@@ -3315,6 +3587,30 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..56fb081d9fffe632372c43e28c8a5295
              {
                  found.in_place.colors.push(color);
                  continue;
+@@ -5097,12 +5136,15 @@ impl RenderCommandEncoder {
+         // SAFETY: the command buffer is inside the pass's rendering, which nothing else records
+         // into while the encoder holds it.
+         unsafe { self.pass.end(&core.device, self.command) };
++        crate::passprof::end(self.command);
+         building.count(Metric::RenderingInterrupts);
+         let recorded = record(building, core);
+         // SAFETY: the command buffer records outside any rendering and keeps each attachment's
+         // texture until it retires; each attachment stays in the layout the pass renders it in,
+         // and what `record` recorded orders itself after the rendering and before the next by
+         // barriers of its own.
++        let [w, h] = self.pass.reach;
++        crate::passprof::begin(self.command, || format!("R{w}x{h}+"));
+         unsafe { self.pass.begin(&core.device, self.command, true) };
+         self.wrote = false;
+         recorded
+@@ -5154,6 +5196,7 @@ impl RenderCommandEncoder {
+             self.results.end(device, self.command);
+             self.pass.end(device, self.command);
+         }
++        crate::passprof::end(self.command);
+         self.copy_results(&mut building);
+         if self.pass.resolving {
+             for _ in self.pass.resolves() {
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
 index 6613f2ea0c326f154f0f0bd81895e1574b968384..a1d976fd632f39ca4627c6264f8a209584b80384 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
