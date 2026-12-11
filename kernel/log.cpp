@@ -23,7 +23,10 @@ uint32_t g_full = 0;
 }
 uint32_t g_log_full_mask() { return g_full; }
 
+char g_program[64];
+
 void log_program(const char* base) {
+  snprintf(g_program, sizeof g_program, "%s", base);
   if (!g_log_only[0]) return;
   if (!g_full) g_full = g_log_mask;
   constexpr uint32_t kDetail = static_cast<uint32_t>(Log::kTrap) | static_cast<uint32_t>(Log::kEnter) |

@@ -491,6 +491,106 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
 
 // Apple implementation-defined system registers some cache code touches; emulated
 // here because the host CPU has none of them.
+// --log traps: what each process costs in host signals. Every guest syscall is a SIGSYS, and
+// each instruction or system register this CPU lacks a SIGILL; the counts and the hottest
+// emulated addresses are logged every 5 s of a process that takes such signals. Kept with
+// relaxed atomics, from the handler.
+namespace trapcount {
+enum Kind { kSyscall, kInstruction, kSysreg, kKinds };
+std::atomic<uint64_t> g_count[kKinds];
+uint64_t g_shown[kKinds];
+std::atomic<uint64_t> g_last_ns{0};
+std::atomic<bool> g_showing{false};
+struct Hot {
+  std::atomic<uint64_t> pc;
+  std::atomic<uint64_t> n;
+  std::atomic<uint32_t> insn;
+};
+constexpr int kHot = 256;
+Hot g_hot[kHot];
+
+uint64_t now_ns() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
+}
+
+std::atomic<int> g_pid{0};
+
+// `pc`: where the trapping instruction was, before its emulation moved it.
+void note(Kind k, uint64_t pc_before) {
+  if (!log_on(Log::kTraps)) return;
+  // A forked child starts its own counts, not its parent's.
+  const int self = getpid();
+  if (g_pid.load(std::memory_order_relaxed) != self) {
+    g_pid.store(self);
+    for (int i = 0; i < kKinds; ++i) g_count[i].store(0), g_shown[i] = 0;
+    for (int h = 0; h < kHot; ++h) g_hot[h].n.store(0), g_hot[h].pc.store(0);
+    g_last_ns.store(0);
+    g_showing.store(false);
+  }
+  g_count[k].fetch_add(1, std::memory_order_relaxed);
+  if (k != kSyscall) {
+    const uint64_t pc = pc_before;
+    int h = static_cast<int>(((pc >> 2) * 0x9E3779B1u) & (kHot - 1));
+    for (int i = 0; i < 8; ++i, h = (h + 1) & (kHot - 1)) {
+      uint64_t seen = g_hot[h].pc.load(std::memory_order_relaxed);
+      if (seen == 0 && g_hot[h].pc.compare_exchange_strong(seen, pc)) seen = pc;
+      if (seen != pc) continue;
+      if (g_hot[h].n.fetch_add(1, std::memory_order_relaxed) == 0) {
+        uint32_t w;
+        memcpy(&w, reinterpret_cast<const void*>(pc), 4);
+        g_hot[h].insn.store(w, std::memory_order_relaxed);
+      }
+      break;
+    }
+  }
+  const uint64_t now = now_ns();
+  uint64_t last = g_last_ns.load(std::memory_order_relaxed);
+  if (last == 0) {
+    g_last_ns.compare_exchange_strong(last, now);
+    return;
+  }
+  if (now - last < 5000000000ull || !g_last_ns.compare_exchange_strong(last, now)) return;
+  bool expected = false;
+  if (!g_showing.compare_exchange_strong(expected, true)) return;
+  const double secs = static_cast<double>(now - last) / 1e9;
+  uint64_t d[kKinds];
+  for (int i = 0; i < kKinds; ++i) {
+    const uint64_t c = g_count[i].load(std::memory_order_relaxed);
+    d[i] = c - g_shown[i];
+    g_shown[i] = c;
+  }
+  // The five hottest emulated addresses since the last line; then the table starts over.
+  int top[5] = {-1, -1, -1, -1, -1};
+  for (int h2 = 0; h2 < kHot; ++h2) {
+    const uint64_t n = g_hot[h2].n.load(std::memory_order_relaxed);
+    if (!n) continue;
+    for (int j = 0; j < 5; ++j) {
+      if (top[j] >= 0 && n <= g_hot[top[j]].n.load(std::memory_order_relaxed)) continue;
+      for (int m = 4; m > j; --m) top[m] = top[m - 1];
+      top[j] = h2;
+      break;
+    }
+  }
+  char hot[400];
+  int at = 0;
+  for (int j = 0; j < 5 && top[j] >= 0 && at < static_cast<int>(sizeof hot) - 60; ++j)
+    at += snprintf(hot + at, sizeof hot - static_cast<size_t>(at), " %#llx(%08x)x%llu",
+                   static_cast<unsigned long long>(g_hot[top[j]].pc.load(std::memory_order_relaxed)),
+                   g_hot[top[j]].insn.load(std::memory_order_relaxed),
+                   static_cast<unsigned long long>(g_hot[top[j]].n.load(std::memory_order_relaxed)));
+  hot[at] = 0;
+  logf("ikernel: traps: %d %s: %.0f emulated instructions/s, %.0f sysreg reads/s;%s",
+       getpid(), g_program, static_cast<double>(d[kInstruction]) / secs, static_cast<double>(d[kSysreg]) / secs, hot);
+  for (int h2 = 0; h2 < kHot; ++h2) {
+    g_hot[h2].n.store(0, std::memory_order_relaxed);
+    g_hot[h2].pc.store(0, std::memory_order_relaxed);
+  }
+  g_showing.store(false);
+}
+}  // namespace trapcount
+
 bool emulate_sysreg(ucontext_t* uc) {
   auto& m = uc->uc_mcontext;
   uint32_t insn;
@@ -617,11 +717,19 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       if (th) call_leave(th, uc);
       return;
     }
-    case SIGILL:
-      if (si->si_code == ILL_ILLOPC && isa_compat::emulate(uc)) return;
-      if (emulate_sysreg(uc)) return;
+    case SIGILL: {
+      const uint64_t trapped_at = uc->uc_mcontext.pc;
+      if (si->si_code == ILL_ILLOPC && isa_compat::emulate(uc)) {
+        trapcount::note(trapcount::kInstruction, trapped_at);
+        return;
+      }
+      if (emulate_sysreg(uc)) {
+        trapcount::note(trapcount::kSysreg, trapped_at);
+        return;
+      }
       crash_report(sig, si, uc, "illegal instruction");
       break;
+    }
     case SIGTRAP:
       if (probe_hit(uc)) return;
       crash_report(sig, si, uc, "breakpoint (brk)");

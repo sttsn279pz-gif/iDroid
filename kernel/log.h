@@ -18,6 +18,8 @@ enum class Log : uint32_t {
   kCaller = 1u << 6,   // with trap: the guest return address of each call
   kFrames = 1u << 7,   // the display: swaps a second and how long each waited for its picture;
                        // a moving finger's samples a second and how they were spaced
+  kTraps = 1u << 8,    // each process's syscalls, emulated instructions and system register
+                       // reads a second, and where the emulated ones are
 };
 
 extern uint32_t g_log_mask;
@@ -26,6 +28,8 @@ extern char g_log_only[256];
 uint32_t g_log_full_mask();
 // Called when a process takes on a program: applies --only.
 void log_program(const char* base);
+// The program the process runs, as log_program last named it.
+extern char g_program[64];
 // The kernel's own log descriptor (a dup of the host stderr at a high number); the guest
 // cannot close or replace it.
 inline constexpr int kLogFd = 1000;
