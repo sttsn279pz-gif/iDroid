@@ -389,7 +389,8 @@ func HostOptions() Options {
 	return Options{
 		Ldar:    runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && !hostHWCap(hwcapLRCPC),
 		NoPauth: linux && runtime.GOARCH == "arm64" && !hostHWCap(hwcapPACA),
-		NoPacga: linux && runtime.GOARCH == "arm64" && !hostHWCap(hwcapPACG),
+		// NoPacga stays off until asked (-nopacga): on a Galaxy A35 a cache with PACGA as EOR
+		// booted to a black screen while ikernel's EOR emulation alone draws.
 	}
 }
 
@@ -578,7 +579,7 @@ func cacheCmd(args []string) error {
 	o := HostOptions()
 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
-	fl.BoolVar(&o.NoPacga, "nopacga", o.NoPacga, "rewrite PACGA to EOR, for a device without it (the default on such a device)")
+	fl.BoolVar(&o.NoPacga, "nopacga", o.NoPacga, "rewrite PACGA to EOR, for a device without it (experimental: off by default)")
 	fl.Parse(args)
 	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
 		usage()
