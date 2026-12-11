@@ -8,7 +8,10 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
+import android.os.Build;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.Display;
@@ -19,6 +22,9 @@ import android.view.Window;
 import android.view.WindowManager;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The phone's front: the panel showing what iOS presents, as large as this screen takes it
@@ -43,6 +49,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private volatile int requestedHz;
     private static final float DEFAULT_ASPECT = 1170f / 2532f;
     private static final int MAX_FINGERS = 5;
+    /** How near the top or bottom edge, in mm of this screen's glass, a finger comes down to be taken for one coming in over it. */
+    private static final float RIM_MM = 5f;
+    /** Android caps system back-gesture exclusion to 200 dp vertically per edge. */
+    private static final float GESTURE_EXCLUSION_HEIGHT_DP = 200f;
+    private static final float GESTURE_EXCLUSION_WIDTH_DP = 48f;
     private static final long SPLASH_AFTER_MS = 300, SPLASH_FADE_MS = 500;
     /** How wide the robot is, of the panel. */
     private static final float SPLASH_WIDTH = 0.22f;
@@ -66,6 +77,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private long readyAt, framesAtReady, framesSeen, lastFrameAt, firstFrameAt;
     private long linkFrames;           // guarded by lock: the ones the link brought
     private final RectF screen = new RectF();
+    private int exclusionWidth, exclusionHeight;  // main thread: last bounds sent to gesture exclusion
+    private float exclusionDensity;
+    private boolean exclusionActive;   // main thread: whether non-empty exclusion rects are applied
+    private final AtomicBoolean exclusionRefreshQueued = new AtomicBoolean();
+    private final Runnable exclusionRefresh = () -> {
+        exclusionRefreshQueued.set(false);
+        if (Build.VERSION.SDK_INT >= 29) updateGestureExclusion(getWidth(), getHeight());
+    };
     private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int[] pointerOfFinger = new int[MAX_FINGERS];
@@ -105,6 +124,54 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     // ---- drawing ----
+
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        if (Build.VERSION.SDK_INT >= 29) updateGestureExclusion(right - left, bottom - top);
+    }
+
+    /** Refreshes side back-gesture exclusion on the main thread whenever guest visibility changes. */
+    private void refreshGestureExclusion() {
+        if (Build.VERSION.SDK_INT < 29) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            updateGestureExclusion(getWidth(), getHeight());
+        } else if (exclusionRefreshQueued.compareAndSet(false, true)) {
+            post(exclusionRefresh);
+        }
+    }
+
+    /**
+     * Excludes the middle 200 dp of the left and right edges (Android's per-edge cap) from
+     * system Back gestures while iOS is showing, and clears exclusions while iOS is unavailable
+     * so Android Back still exits the task during boot, sleep, or disconnect.
+     */
+    @android.annotation.TargetApi(29)
+    private void updateGestureExclusion(int width, int height) {
+        if (!showsIos()) {
+            if (exclusionActive || exclusionWidth != 0) {
+                exclusionActive = false;
+                exclusionWidth = exclusionHeight = 0;
+                setSystemGestureExclusionRects(Collections.emptyList());
+            }
+            return;
+        }
+        if (width <= 0 || height <= 0) return;
+        float density = getResources().getDisplayMetrics().density;
+        if (exclusionActive && width == exclusionWidth && height == exclusionHeight
+                && density == exclusionDensity) return;
+        int exclW = Math.min(width / 2, (int) Math.ceil(GESTURE_EXCLUSION_WIDTH_DP * density));
+        int exclH = Math.min(height, (int) (GESTURE_EXCLUSION_HEIGHT_DP * density));
+        if (exclW <= 0 || exclH <= 0) return;
+        exclusionActive = true;
+        exclusionWidth = width;
+        exclusionHeight = height;
+        exclusionDensity = density;
+        int exclTop = (height - exclH) / 2;
+        setSystemGestureExclusionRects(Arrays.asList(
+                new Rect(0, exclTop, exclW, exclTop + exclH),
+                new Rect(width - exclW, exclTop, width, exclTop + exclH)));
+    }
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
@@ -185,6 +252,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             alpha = shown(SystemClock.uptimeMillis());
         }
         DisplayLink.alpha(this, alpha);
+        refreshGestureExclusion();
     }
 
     /** Keeps the picture moving while the animation tells its story or fades, or may soon start. */
@@ -288,6 +356,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         panelOn = on;
         placeLayer();
         draw();
+        refreshGestureExclusion();
     }
 
     /**
@@ -335,6 +404,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (!isConnected) java.util.Arrays.fill(pointerOfFinger, -1);
         draw();
         post(this::keepMoving);
+        refreshGestureExclusion();
     }
 
     /** Whether iOS's Home Screen is up, its boot screen gone (HomeReady). Any thread. */
@@ -352,6 +422,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         draw();
         post(this::keepMoving);
+        refreshGestureExclusion();
     }
 
     // ---- touches ----
@@ -375,6 +446,27 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     private static long timeOf(MotionEvent e, int h) {
         return android.os.Build.VERSION.SDK_INT >= 34 ? e.getHistoricalEventTimeNanos(h) : e.getHistoricalEventTime(h) * 1000000L;
+    }
+
+    /**
+     * Of a finger's first sample: the top or bottom edge where it came down this close to it.
+     * iOS goes Home, opens Control Center and so on only for a finger that comes in over the
+     * edge, as an iPhone's glass reports one: at its rim (ikernel takes 2 mm of the panel for
+     * that). Android's screens report a finger's first contact further in: an S25 Ultra 50 to
+     * 65 px of 3120 above the bottom, 3 mm, and iOS took the swipe Home that began there for
+     * one on the content. How far in depends on the glass, not on iOS's panel, so the band is
+     * in mm of this screen. 5 mm of it are within the safe areas iOS keeps clear of controls
+     * (the Home indicator's, the status bar's) on any phone's screen.
+     */
+    private float atRim(float py) {
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        float dpi = m.ydpi >= 100 && m.ydpi <= 1000 ? m.ydpi : m.densityDpi;  // some report no ydpi
+        float band = RIM_MM / 25.4f * dpi;
+        synchronized (lock) {
+            if (py >= screen.bottom - band) return screen.bottom;
+            if (py <= screen.top + band) return screen.top;
+            return py;
+        }
     }
 
     private void send(long nanos, int finger, int phase, float px, float py) {
@@ -495,11 +587,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         // side button, held for as long as the finger is down, and iOS sees no touch of it.
         if (action == MotionEvent.ACTION_DOWN && !panelOn) {
             waking = true;
+            refreshGestureExclusion();
             link.key(PanelLink.USAGE_POWER, true);
         }
         if (waking) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 waking = false;
+                refreshGestureExclusion();
                 link.key(PanelLink.USAGE_POWER, false);
             }
             return true;
@@ -509,7 +603,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex();
                 int f = fingerOf(e.getPointerId(i), true);
-                if (f >= 0) send(timeOf(e), f, PanelLink.DOWN, e.getX(i), e.getY(i));
+                if (f >= 0) send(timeOf(e), f, PanelLink.DOWN, e.getX(i), atRim(e.getY(i)));
                 break;
             }
             case MotionEvent.ACTION_MOVE:

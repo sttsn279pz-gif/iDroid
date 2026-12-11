@@ -26,7 +26,7 @@ tiles; before, the texture overran the surface and was refused.
 debuggable), through `run-as`, so the app and the prepared iOS firmware stay as they are:
 
 ```bash
-RVG_METALLIB_COMMITTED=1 scripts/build-gpu.sh lib host   # without Xcode: the committed metallibs
+RVG_COMMITTED_METALLIBS=1 scripts/build-gpu.sh lib host   # without Xcode: the committed metallibs
 scripts/app-gpu.sh         # push the host, its library and helper; start the host; open the app
 scripts/app-gpu.sh start   # the same without pushing (after a phone restart or a force-stop)
 scripts/app-gpu.sh stop    # back to the app's own boot
