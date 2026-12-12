@@ -2,7 +2,7 @@
 
 Arm's driver for the Mali-G68 (Exynos 1380, driver r38p1, Vulkan 1.3.219, tested on a
 Galaxy A35 SM-A356E with Android 17) is below metal2vulkan's floor as upstream states it.
-`metal2vulkan.patch` lowers the floor so that this driver is taken, and iOS draws on its GPU.
+`gpu/patches/metal2vulkan`'s last patch lowers the floor so that this driver is taken, and iOS draws on its GPU.
 
 ## What the driver lacks, and what the runtime does instead
 
@@ -15,7 +15,7 @@ Galaxy A35 SM-A356E with Android 17) is below metal2vulkan's floor as upstream s
 | `maxComputeWorkGroupInvocations` and `maxComputeWorkGroupSize` of 1024 (it has 512) | The floor is 256; a kernel's `maxTotalThreadsPerThreadgroup` is already the least of Metal's 1024 and the device's limit |
 | `VK_EXT_rasterization_order_attachment_access` | The driver lists the same extension under its ARM name, which the runtime takes |
 
-Also in `reims-vgpu.patch`: a texture over a surface in one of Apple's lossless formats
+Also in `gpu/patches/reims-vgpu` (its last patch): a texture over a surface in one of Apple's lossless formats
 (`'&RhA'`, which SpringBoard's `SBRendererService` uses for the wallpaper) takes rows a
 sixteenth as far apart as the surface's `bytes_per_row`, which counts a row of 16-pixel-tall
 tiles; before, the texture overran the surface and was refused.

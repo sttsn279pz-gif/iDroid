@@ -5,8 +5,10 @@
 #include "battery.h"
 #include "gpu.h"
 #include "hostlink.h"
+#include "identity.h"
 #include "iokit.h"
 #include "iosurface.h"
+#include "torch.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -48,8 +50,14 @@ constexpr int kMaxProcs = 512;
 pid_t fork_guest() {
   battery::before_fork();
   hostlink::battery_before_fork();
+  hostlink::volume_before_fork();
+  torch::before_fork();
+  hostlink::torch_before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
+  hostlink::torch_after_fork(child == 0);
+  torch::after_fork(child == 0);
+  hostlink::volume_after_fork(child == 0);
   hostlink::battery_after_fork(child == 0);
   battery::after_fork(child == 0);
   errno = saved_errno;
@@ -273,7 +281,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   ILOG(kLoad, "exec %s: fd0 %s", path_buf, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
   iosurface::reset();
   gpu::reset();
-  loader::reset_and_map_shared_cache("/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
+  loader::reset_and_map_shared_cache(loader::shared_cache_dir());
   commpage::install();
   loader::Image exe;
   if (int e = loader::map_executable(path_buf, &exe)) {
@@ -335,6 +343,7 @@ void on_exit(int status) {
     self().exited = true;  // its task slot may be reused; the entry waits for the reaper
   }
   shm::wake_all(&g->events);
+  torch::on_process_exit();
   ipc::task_destroy(self().task);
   self().task_gone = true;
 }
@@ -378,6 +387,7 @@ bool poll_children() {
       if (!p.task_gone) { task = p.task; p.task_gone = true; }
     }
     if (task >= 0) ipc::task_destroy(task);
+    torch::release_process(static_cast<int32_t>(kids[i].host));
     shm::wake_all(&g->events);
   }
   return running;
@@ -523,7 +533,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (pa) {
     int count;
     memcpy(&count, reinterpret_cast<uint8_t*>(pa) + 4, 4);
-    for (int i = 0; i < count && i < 64; ++i) {
+    for (int i = 0; i < count && i < 4096; ++i) {  // a job with many services has hundreds (watch ports)
       const uint8_t* act = reinterpret_cast<const uint8_t*>(pa) + 8 + i * 24;
       int type, which;
       uint32_t port;
@@ -709,6 +719,8 @@ static bool assumed() { return t_assumed_by && t_assumed_by == self().pid; }
 
 Cred& cred() { return assumed() ? t_cred : self().cred; }
 
+bool assumed_identity() { return assumed(); }
+
 int assume_identity(uint32_t uid, uint32_t gid) {
   if (self().cred.euid != 0) return d::EPERM_;
   if (uid == kAuthIdNone) {
@@ -752,7 +764,9 @@ bool container_of_pid(int32_t pid, char* out, size_t cap) {
 uint32_t persona_of_pid(int32_t pid) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
-  return p ? p->persona : kNoPersona;
+  if (!p) return kNoPersona;
+  if (p->persona == kNoPersona && !identity::phone()) return kSystemPersona;
+  return p->persona;
 }
 
 bool cred_of_pid(int32_t pid, Cred* out) {
@@ -775,6 +789,12 @@ int32_t host_pid_of(int32_t pid) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
   return p ? p->host_pid : -1;
+}
+
+int32_t guest_pid_of(int32_t host_pid) {
+  shm::Hold h(g->lock);
+  Proc* p = by_host_pid(host_pid);
+  return p ? p->pid : -1;
 }
 
 // wait4(pid, status*, options, rusage*)
@@ -811,6 +831,7 @@ trap::Sys wait4(trap::Ctx& c, const uint64_t* a) {
     }
   }
   if (reap_task >= 0) ipc::task_destroy(reap_task);  // when the child could not (killed)
+  if (WIFEXITED(st) || WIFSIGNALED(st)) torch::release_process(static_cast<int32_t>(r));
   int dst = wait_status_to_darwin(st);
   if (a[1]) memcpy(reinterpret_cast<void*>(a[1]), &dst, 4);
   if (a[3]) memset(reinterpret_cast<void*>(a[3]), 0, 144);

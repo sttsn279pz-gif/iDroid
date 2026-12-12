@@ -36,6 +36,8 @@ bool present();
 void keep_from(const char* program);
 // Whether this process's program is one of those.
 bool kept_from_here();
+// Whether the program of that name is one of them.
+bool kept_from(const char* program);
 
 // IOServiceOpen on the accelerator with this connect type. Returns an IOReturn.
 int32_t open(uint32_t type);
@@ -81,8 +83,10 @@ void event_signal(uint64_t name, uint64_t value);
 // Shows surface `surface` on the display from the GPU's own picture of it (the host's display
 // link, kernel/display_link.h). False where the host shows nothing now. `*copied` (where
 // asked for): the picture is in the display's own buffer, and the surface may be drawn into
-// again though it is what the screen shows.
-bool present_surface(uint32_t surface, bool* copied = nullptr);
+// again though it is what the screen shows. `since_ns` (CLOCK_MONOTONIC), where nonzero, is when
+// the compositor gave the swap, and `period_ns` the panel's refresh period, which the host times
+// its part of the frame against (kernel/gpu_link.h's kPresent).
+bool present_surface(uint32_t surface, bool* copied = nullptr, uint64_t since_ns = 0, uint64_t period_ns = 0);
 
 // ---- surfaces in place (with a host) -------------------------------------------------------------
 //

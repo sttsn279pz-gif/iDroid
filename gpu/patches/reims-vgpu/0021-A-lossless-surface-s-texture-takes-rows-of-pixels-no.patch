@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: m <m@m>
+Date: Sat, 12 Dec 2026 01:58:31 -0300
+Subject: [PATCH] A lossless surface's texture takes rows of pixels, not of
+ tiles
+
+Apple's lossless formats ('&RhA', '&w3r' and the rest) answer bytes_per_row
+for a row of 16-pixel-tall tiles, so a texture over such a surface with
+that stride overran it: the stride is divided down where height rows of it
+would pass the surface's end.
+---
+ .../src/rt_platform/buffer.rs                 | 32 ++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+index 60a27f897f774ef50e42a6a248c8eac5493a5b07..5b3173e49fb3dfbcb2c01184d93a6f21ab297c7d 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -3276,13 +3276,43 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+                     return Ok(self.ycbcr_texture(sel, descriptor, planes, conversion));
+                 }
+             }
+-            Ok(self.texture(sel, descriptor, plane.offset, plane.bytes_per_row))
++            let bytes_per_row = lossless_rows(
++                descriptor.desc().height,
++                plane.offset,
++                plane.bytes_per_row,
++                self.length(),
++            );
++            Ok(self.texture(sel, descriptor, plane.offset, bytes_per_row))
+         });
+         crate::recorder::rec_done!(recorded_call, recorded_answer);
+         recorded_answer
+     }
+ }
+ 
++/// The rows of a texture over a surface whose `bytes_per_row` is a row of tiles, not of pixels:
++/// Apple's lossless formats (`'&RhA'`, `'&w3r'` and the rest, whose OSType begins with `&`) are
++/// laid out in tiles 16 pixel rows tall, and their surfaces answer the bytes of a row of tiles,
++/// so `height` rows that far apart overrun the surface. Such a texture is taken over the same
++/// bytes with rows a sixteenth as far apart, plain rows and not Apple's tiles: every process
++/// that makes a texture of the surface takes the same layout, so what the GPU writes into it,
++/// another's GPU reads (SpringBoard's wallpaper, `SBRendererService`); a CPU read of the
++/// surface's bytes does not see Apple's tiles. Any other `bytes_per_row` is the surface's own.
++fn lossless_rows(height: u64, offset: u64, bytes_per_row: u64, length: u64) -> u64 {
++    const TILE_ROWS: u64 = 16;
++    let span = |rows: u64| offset.checked_add(height.checked_mul(rows)?);
++    let overruns = span(bytes_per_row).is_none_or(|end| end > length);
++    let tiled = bytes_per_row / TILE_ROWS;
++    if overruns
++        && bytes_per_row.is_multiple_of(TILE_ROWS)
++        && tiled.is_multiple_of(64)
++        && span(tiled).is_some_and(|end| end <= length)
++    {
++        tiled
++    } else {
++        bytes_per_row
++    }
++}
++
+ /// The range and matrix of rt's texture of `pf` over plane 0 of a two-plane surface of `facts`
+ /// (rt's `Buffer::new_ycbcr_texture`), for four of the five formats rt holds as their planes
+ /// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540) and `RGB8_444_2P` (542),

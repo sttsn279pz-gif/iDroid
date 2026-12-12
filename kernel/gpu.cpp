@@ -475,12 +475,15 @@ void keep_from(const char* program) {
   if (g_nkept < kMaxKept) snprintf(g_kept[g_nkept++], sizeof g_kept[0], "%s", program);
 }
 
+bool kept_from(const char* program) {
+  for (int i = 0; i < g_nkept; ++i)
+    if (strcmp(g_kept[i], program) == 0) return true;
+  return false;
+}
+
 bool kept_from_here() {
   const char* base = strrchr(g_exe_path, '/');
-  base = base ? base + 1 : g_exe_path;
-  for (int i = 0; i < g_nkept; ++i)
-    if (strcmp(g_kept[i], base) == 0) return true;
-  return false;
+  return kept_from(base ? base + 1 : g_exe_path);
 }
 
 int32_t open(uint32_t type) {
@@ -740,9 +743,9 @@ bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
 
 void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
 
-bool present_surface(uint32_t surface, bool* copied) {
+bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t period_ns) {
   uint64_t out = 0;
-  const bool shown = display_call(gpulink::kPresent, {surface}, &out) == 0;
+  const bool shown = display_call(gpulink::kPresent, {surface, since_ns, period_ns}, &out) == 0;
   if (copied) *copied = shown && out == 1;
   return shown;
 }

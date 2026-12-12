@@ -8,6 +8,9 @@
 
 namespace idroid::iokit {
 
+// Allocates the shared input queue before guest processes fork.
+void init_input();
+
 // Answers an IOKit MIG request (ids 2800..2899) sent to the main port or to an IOKit
 // object. Returns false if the routine is not one handled here.
 bool serve(mig::Kobj kind, const mig::Request& rq, mig::ReplySpec& out);
@@ -19,9 +22,16 @@ bool disk_node(const char* name, bool* raw, uint32_t* rdev);
 // iokit_user_client_trap(connect, index, p1..p6): a[0] is the connection's name.
 uint64_t user_client_trap(const uint64_t* a);
 
+// Before the first fork: the latest device motion, which the process that takes the host's
+// samples (backboardd) writes and the FastPath clients of every process (locationd) read.
+void init();
+
 // In a fork's child: the display's swaps are shown by a thread of the parent's.
 void reset_after_fork();
 // --display-scale: the panel's UI scale (3, as iPhone14,7's; 2: 780 x 1688, 4/9 of the pixels).
 void set_display_scale(uint32_t scale);
+
+// Allocate the built-in display state once, before the first guest fork.
+void init_panel_power();
 
 }  // namespace idroid::iokit
