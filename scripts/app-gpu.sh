@@ -93,8 +93,9 @@ BIG=$(adb shell 'm=0; for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo
         --guest-env RB_DISABLE_GPU=1 --guest-env CA_DISABLE_COMPUTE_BLUR=1 \
         --guest-env CA_DISABLE_BACKDROP_COMPUTE=1
     [ -n "$R" ] && [ "$R" -gt 60 ] && printf '%s\n' --refresh "$R"
-    for a in ${IKERNEL_FLAGS:-}; do printf '%s\n' "$a"; done
 } > "$TMP/ikernel.args"
+# IKERNEL_FLAGS go only on the dev ikernel's command line: the app reads ikernel.args at its own
+# boot too, and its libikernel.so refuses an option it does not know (--display-scale, say).
 cat > "$TMP/host-start.sh" <<EOF
 cd /data/user/0/$PKG/files || exit 1
 [ -x dev/bin/gpu-host ] || { echo "no host in files/dev: run $0 push"; exit 1; }
@@ -113,7 +114,7 @@ cd ..
 if [ "${IKERNEL:-0}" = 1 ]; then
     # Kernel.boot's command line (v0.3): the root, ikernel.args (the GPU's options), launchd.
     [ -x dev/bin/ikernel ] || { echo "no ikernel in files/dev: run IKERNEL=1 $0 push"; exit 1; }
-    setsid dev/bin/ikernel --root \$PWD/root \$(cat ikernel.args) /sbin/launchd > ikernel.log 2>&1 < /dev/null &
+    setsid dev/bin/ikernel --root \$PWD/root \$(cat ikernel.args) ${IKERNEL_FLAGS:-} /sbin/launchd > ikernel.log 2>&1 < /dev/null &
     i=0; until nc -z 127.0.0.1 27042 2>/dev/null || [ \$i -ge 300 ]; do sleep 0.1; i=\$((i+1)); done
     nc -z 127.0.0.1 27042 || { echo 'the dev ikernel does not serve the panel link:'; tail -5 ikernel.log; exit 1; }
 fi
